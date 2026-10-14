@@ -63,6 +63,8 @@
     .rank-row:hover{background:rgba(245,179,1,0.04);margin:0 -4px;padding-left:4px;padding-right:4px;border-radius:4px}
     .pill-up{display:inline-flex;align-items:center;gap:3px;font-size:10px;padding:2px 7px;border-radius:20px;background:rgba(34,197,94,0.15);color:#22C55E;font-weight:500}
     .pill-down{display:inline-flex;align-items:center;gap:3px;font-size:10px;padding:2px 7px;border-radius:20px;background:rgba(239,68,68,0.15);color:#EF4444;font-weight:500}
+    @keyframes dfspin{to{transform:rotate(360deg)}}
+    .df-spin{display:inline-block;animation:dfspin 1s linear infinite}
   </style>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js" crossorigin="anonymous"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js" crossorigin="anonymous"></script>
@@ -114,14 +116,16 @@ async function dbGet(key){
   if(falta>=0) throw new Error(`Falta la parte ${falta+1}/${ptr.__chunks} de "${key}"`)
   return parts.join("")
 }
-async function dbSet(key,value){
+// v40: onPart(i,n) opcional para informar progreso de cada parte
+async function dbSet(key,value,onPart){
   let gen=null
   if(typeof value==="string"&&value.length>CHUNK){
     gen=Date.now().toString(36)+Math.random().toString(36).slice(2,6)
     const n=Math.ceil(value.length/CHUNK)
-    for(let i=0;i<n;i++) await dbSetRaw(`${key}#${gen}:${i}`,value.slice(i*CHUNK,(i+1)*CHUNK))
+    for(let i=0;i<n;i++){if(onPart) onPart(i+1,n);await dbSetRaw(`${key}#${gen}:${i}`,value.slice(i*CHUNK,(i+1)*CHUNK))}
     await dbSetRaw(key,JSON.stringify({__chunks:n,gen}))
   }else{
+    if(onPart) onPart(1,1)
     await dbSetRaw(key,value)
   }
   // limpia las partes de guardados anteriores (si falla, solo queda basura inofensiva)
@@ -347,14 +351,25 @@ async function loadData(){
     }
   }catch(e){return{cube:null,articulos:null,meta:null,provArts:null,ruboArts:null,artPeriod:null,cliArts:null,artCli:null,error:String(e)}}
 }
-async function saveData(cube,arts,meta,provArts,ruboArts,artPeriod,cliArts,artCli){
+// v40: guarda una clave informando progreso; si falla, el error dice qué parte
+async function dbSetProg(key,value,label,onProg,base,span){
+  let cur=[1,1]
+  try{
+    await dbSet(key,value,(i,n)=>{cur=[i,n];if(onProg) onProg(`Guardando ${label}`+(n>1?` · parte ${i} de ${n}`:""),base+span*(i-1)/n)})
+  }catch(e){throw new Error(`No se pudo guardar ${label}`+(cur[1]>1?` (parte ${cur[0]} de ${cur[1]})`:"")+`: ${errMsg(e)}`)}
+}
+async function saveData(cube,arts,meta,provArts,ruboArts,artPeriod,cliArts,artCli,onProg){
   const cs=JSON.stringify(compressCube(cube)),as=JSON.stringify(compressArts(arts)),ms=JSON.stringify(meta)
   const ps=JSON.stringify(provArts||{}),rs=JSON.stringify(ruboArts||{})
   const aps=JSON.stringify(compressArtPeriod(artPeriod||[]))
   const cls=JSON.stringify(cliArts||{}),acs=JSON.stringify(artCli||{})
   const kb=Math.round((cs.length+as.length+ms.length+ps.length+rs.length+aps.length+cls.length+acs.length)/1024)
   // v39: de a una (antes iban las 8 en paralelo y saturaban Supabase)
-  for(const[k,v] of [[SK,cs],[AK,as],[MK,ms],[PAK,ps],[RAK,rs],[APK,aps],[CLK,cls],[ACK,acs]]) await dbSet(k,v)
+  const items=[[SK,cs,"el cubo de ventas"],[AK,as,"los artículos"],[MK,ms,"el resumen"],[PAK,ps,"el índice de proveedores"],[RAK,rs,"el índice de rubros"],[APK,aps,"el índice por período"],[CLK,cls,"el índice de clientes"],[ACK,acs,"el índice artículo → cliente"]]
+  const tot=items.reduce((s,x)=>s+x[1].length,0)||1
+  let base=0
+  for(const[k,v,label] of items){const span=v.length/tot;await dbSetProg(k,v,label,onProg,base,span);base+=span}
+  if(onProg) onProg("Datos del dashboard guardados",1)
   return kb
 }
 async function clearData(){await Promise.all([dbDelete(SK),dbDelete(AK),dbDelete(MK),dbDelete(PAK),dbDelete(RAK),dbDelete(APK),dbDelete(CLK),dbDelete(ACK)])}
@@ -1173,7 +1188,55 @@ function ConfirmImportModal({stats,queueRemaining,onConfirm,onCancel}){
 function fmtCapaDate(iso){
   try{const d=new Date(iso);return d.toLocaleDateString("es-AR",{day:"numeric",month:"short"})}catch(e){return""}
 }
-function ImportedFilesPanel({capas,onAdd,onDelete,onClose,onClearAll}){
+// v40: ventana de progreso para cargar / eliminar archivos
+function ProgressModal({prog,onClose,onRetry}){
+  const[now,setNow]=useState(Date.now())
+  const running=!prog.error&&!prog.done
+  useEffect(()=>{if(!running) return;const t=setInterval(()=>setNow(Date.now()),500);return()=>clearInterval(t)},[running])
+  const secs=Math.max(0,Math.round(((running?now:(prog.tEnd||now))-prog.t0)/1000))
+  const nSteps=prog.steps.length||1
+  const pct=prog.done?100:Math.min(99,Math.round((Math.min(prog.cur,nSteps)+Math.max(0,Math.min(1,prog.frac||0)))/nSteps*100))
+  return(
+    <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,.65)",display:"flex",alignItems:"center",justifyContent:"center",zIndex:1200}}>
+      <div style={{background:CARD,border:`1px solid ${BORDER2}`,borderRadius:12,width:440,maxWidth:"94vw",padding:"20px 22px",boxShadow:"0 8px 32px rgba(0,0,0,0.4)"}}>
+        <div style={{display:"flex",alignItems:"center",gap:10,marginBottom:4}}>
+          <i className={`ti ${prog.icon||"ti-file-spreadsheet"}`} style={{fontSize:20,color:BRAND}} aria-hidden="true"/>
+          <span style={{fontSize:15,fontWeight:500,color:TEXT}}>{prog.title}</span>
+        </div>
+        {prog.sub&&<div style={{fontSize:12,color:MUTED,marginBottom:14,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{prog.sub}</div>}
+        <div>
+          {prog.steps.map((s,i)=>{
+            const ok=prog.done||i<prog.cur,run=!prog.done&&i===prog.cur,err=run&&prog.error
+            return(
+              <div key={i} style={{display:"flex",alignItems:"center",gap:10,padding:"5px 0",fontSize:13,color:ok?MUTED:run?TEXT:MUTED2}}>
+                <i className={`ti ${err?"ti-x":ok?"ti-check":run?"ti-loader-2 df-spin":"ti-circle"}`} style={{fontSize:16,width:18,textAlign:"center",color:err?ACCENT5:ok?ACCENT2:run?BRAND:MUTED2}} aria-hidden="true"/>
+                <span>{s}</span>
+              </div>
+            )
+          })}
+        </div>
+        <div style={{height:4,background:"rgba(255,255,255,0.06)",borderRadius:2,overflow:"hidden",margin:"14px 0 8px"}}>
+          <div style={{height:"100%",width:`${pct}%`,background:prog.error?ACCENT5:prog.done?ACCENT2:BRAND,borderRadius:2,transition:"width .3s ease"}}/>
+        </div>
+        <div style={{display:"flex",justifyContent:"space-between",gap:10,fontSize:12,color:MUTED}}>
+          <span style={{overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{prog.error?"Error":prog.done?(prog.doneMsg||"Listo"):(prog.detail||"Trabajando…")}</span>
+          <span style={{flexShrink:0}}>{pct}% · {secs}s</span>
+        </div>
+        {prog.error&&(
+          <div style={{marginTop:12,fontSize:12,color:"#FCA5A5",background:"rgba(239,68,68,0.10)",border:"1px solid rgba(239,68,68,0.3)",borderRadius:8,padding:"8px 10px",lineHeight:1.5,whiteSpace:"pre-wrap"}}>{prog.error}</div>
+        )}
+        {running&&<div style={{fontSize:11,color:MUTED2,marginTop:12}}>No cierres ni recargues la página mientras tanto.</div>}
+        {(prog.error||prog.done)&&(
+          <div style={{display:"flex",gap:8,justifyContent:"flex-end",marginTop:14}}>
+            {prog.error&&prog.canRetry&&<button onClick={onRetry} style={{padding:"7px 16px",background:"transparent",border:`1px solid ${BRAND}`,borderRadius:6,color:BRAND,fontSize:12}}>Reintentar</button>}
+            <button onClick={onClose} style={{padding:"7px 16px",background:prog.error?"transparent":BRAND,border:prog.error?`1px solid ${BORDER2}`:"none",borderRadius:6,color:prog.error?MUTED:"#1A1200",fontSize:12,fontWeight:500}}>Cerrar</button>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+function ImportedFilesPanel({capas,onAdd,onDelete,onClose,onClearAll,busyId}){
   return(
     <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,.5)",display:"flex",alignItems:"center",justifyContent:"center",zIndex:998}} onClick={onClose}>
       <div onClick={e=>e.stopPropagation()} style={{background:CARD,border:`1px solid ${BORDER}`,borderRadius:12,width:440,maxWidth:"96vw",maxHeight:"84vh",display:"flex",flexDirection:"column",boxShadow:"0 8px 32px rgba(0,0,0,0.12)"}}>
@@ -1193,10 +1256,17 @@ function ImportedFilesPanel({capas,onAdd,onDelete,onClose,onClearAll}){
                 <div style={{color:TEXT,fontSize:13,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{c.name}</div>
                 <div style={{color:MUTED2,fontSize:11,marginTop:2}}>Cargado {fmtCapaDate(c.importedAt)} · {fmtN(c.rows)} filas{c.periods?.length?` · ${c.periods.length} período${c.periods.length===1?"":"s"}`:""}{!c.hasCliArtFact&&<span style={{color:BRAND}}> · sin detalle cliente×artículo</span>}</div>
               </div>
-              <div onClick={()=>onDelete(c.id)} title="Eliminar archivo" style={{display:"flex",alignItems:"center",gap:4,cursor:"pointer",color:ACCENT5,flexShrink:0,padding:"4px 8px",borderRadius:6,border:`1px solid ${ACCENT5}40`,fontSize:11}}>
+              {busyId===c.id?(
+                <div style={{display:"flex",alignItems:"center",gap:4,color:BRAND,flexShrink:0,padding:"4px 8px",fontSize:11}}>
+                  <i className="ti ti-loader-2 df-spin" style={{fontSize:14}} aria-hidden="true"/>
+                  <span>Eliminando…</span>
+                </div>
+              ):(
+              <div onClick={()=>{if(!busyId) onDelete(c.id)}} title="Eliminar archivo" style={{display:"flex",alignItems:"center",gap:4,cursor:busyId?"default":"pointer",opacity:busyId?0.4:1,color:ACCENT5,flexShrink:0,padding:"4px 8px",borderRadius:6,border:`1px solid ${ACCENT5}40`,fontSize:11}}>
                 <i className="ti ti-trash" style={{fontSize:14}} aria-hidden="true"/>
                 <span>Eliminar</span>
               </div>
+              )}
             </div>
           ))}
         </div>
@@ -2356,6 +2426,19 @@ function App(){
   const[pendingFileName,setPendingFileName]=useState(null)
   const[showFilesPanel,setShowFilesPanel]=useState(false)
   const[fileQueue,setFileQueue]=useState([])
+  // v40: ventana de progreso (carga / eliminación)
+  const[prog,setProg]=useState(null)
+  const[busyCapaId,setBusyCapaId]=useState(null)
+  const progRef=useRef(null)
+  const progRetryRef=useRef(null)
+  const pTick=()=>new Promise(r=>setTimeout(r,40))
+  const pStart=useCallback(async(title,sub,steps,icon)=>{const p={title,sub,steps,icon,cur:0,frac:0,detail:"",error:null,done:false,t0:Date.now()};progRef.current=p;setProg(p);await pTick()},[])
+  const pUpd=useCallback(patch=>{if(!progRef.current) return;progRef.current={...progRef.current,...patch};setProg(progRef.current)},[])
+  const pStep=useCallback(async(i,detail)=>{pUpd({cur:i,frac:0,detail:detail||""});await pTick()},[pUpd])
+  const pDone=useCallback(doneMsg=>pUpd({done:true,doneMsg,tEnd:Date.now()}),[pUpd])
+  const pFail=useCallback((e,canRetry)=>{if(!progRef.current) return;pUpd({error:errMsg(e),canRetry:!!canRetry,tEnd:Date.now()})},[pUpd])
+  const pClose=useCallback(()=>{progRef.current=null;setProg(null)},[])
+  const onSaveProg=useCallback((detail,frac)=>pUpd({detail,frac}),[pUpd])
   const fileRef=useRef()
   const[fDesde,setFDesde]=useState("__ALL__")
   const[fHasta,setFHasta]=useState("__ALL__")
@@ -2444,15 +2527,21 @@ function App(){
 
   const parseFile=useCallback(async file=>{
     setPendingFileName(file.name)
-    const ab=await file.arrayBuffer()
-    const wb=XLSX.read(ab,{type:"array"})
-    const ws=wb.Sheets[wb.SheetNames[0]]
-    const raw=XLSX.utils.sheet_to_json(ws,{header:1,defval:""})
-    if(raw.length<2) return
-    const headers=raw[0].map(String)
-    setRawHeaders(headers)
-    setRawRows(raw.slice(1))
-  },[])
+    await pStart("Leyendo archivo",`${file.name} · ${fmtN(Math.round(file.size/1024))} KB`,["Leyendo Excel"],"ti-file-spreadsheet")
+    try{
+      pUpd({detail:"Abriendo el archivo…"})
+      const ab=await file.arrayBuffer()
+      pUpd({detail:"Interpretando hojas y filas…",frac:0.3});await pTick()
+      const wb=XLSX.read(ab,{type:"array"})
+      const ws=wb.Sheets[wb.SheetNames[0]]
+      const raw=XLSX.utils.sheet_to_json(ws,{header:1,defval:""})
+      if(raw.length<2){pFail(new Error(`"${file.name}" no tiene filas con datos.`));return}
+      const headers=raw[0].map(String)
+      pClose()
+      setRawHeaders(headers)
+      setRawRows(raw.slice(1))
+    }catch(e){console.error("Leer Excel:",e);pFail(new Error(`No se pudo leer "${file.name}": ${errMsg(e)}`))}
+  },[pStart,pUpd,pFail,pClose])
 
   const handleFile=useCallback(async e=>{
     const files=Array.from(e.target.files||[])
@@ -2462,8 +2551,10 @@ function App(){
     await parseFile(files[0])
   },[parseFile])
 
-  const handleMappingConfirm=useCallback((mapping,pet)=>{
+  const handleMappingConfirm=useCallback(async(mapping,pet)=>{
     if(!rawRows||!rawHeaders) return
+    await pStart("Procesando archivo",`${pendingFileName||"archivo"} · ${fmtN(rawRows.length)} filas`,["Leyendo filas","Armando cubo y detalle cliente × artículo","Combinando con lo ya cargado"],"ti-file-spreadsheet")
+    try{
     const has=k=>!!mapping[k]
     const get=(row,k)=>mapping[k]!=null?row[rawHeaders.indexOf(mapping[k])]:null
     const newMeta={
@@ -2491,7 +2582,9 @@ function App(){
         localidad:has("localidad")?(String(get(row,"localidad")??"").trim()||"Sin localidad"):null,
         zona:has("zona")?(String(get(row,"zona")??"").trim()||"Sin zona"):null}
     }).filter(r=>r.y>0||r.precio>0)
+    await pStep(1,`${fmtN(parsed.length)} filas válidas`)
     const{cube:nc,articulos:na,provArts:npa,ruboArts:nra,artPeriod:nap,cliArts:ncla,artCli:naclii,cliArtFact:ncaf}=buildCube(parsed)
+    await pStep(2,"Calculando totales y tamaño")
     const mc=mergeCubes(records,nc),ma=mergeArts(articulos||[],na)
     const mpa=mergeXRef(provArts||{},npa,20),mra=mergeXRef(ruboArts||{},nra,20)
     const mcla=mergeXRef(cliArts||{},ncla),macli=mergeXRef(artCli||{},naclii)
@@ -2500,14 +2593,21 @@ function App(){
     const periods=[...new Set(parsed.map(r=>toPeriod(r.y,r.m)).filter(v=>v>0))].sort((a,b)=>a-b)
     setRawHeaders(null);setRawRows(null)
     const map=mergeArtPeriod(artPeriod||[],nap)
+    pClose()
     setPendingImport({newCube:nc,newArts:na,newProvArts:npa,newRuboArts:nra,newMProvArts:mpa,newMRuboArts:mra,newArtPeriod:nap,newMArtPeriod:map,newCliArts:ncla,newArtCli:naclii,newMCliArts:mcla,newMArtCli:macli,newCliArtFact:ncaf||[],meta:newMeta,fileName:pendingFileName,stats:{rows:parsed.length,ventas,unidades,hasCantidad:has("cantidad"),periods,existingRows:meta?.totalRows||0,cubeKB}})
-  },[rawHeaders,rawRows,records,articulos,meta,pendingFileName,cliArts,artCli])
+    }catch(e){console.error("Procesar archivo:",e);setRawHeaders(null);setRawRows(null);setFileQueue([]);pFail(new Error(`No se pudo procesar "${pendingFileName||"el archivo"}": ${errMsg(e)}. No se cargó nada.`))}
+  },[rawHeaders,rawRows,records,articulos,meta,pendingFileName,cliArts,artCli,artPeriod,pStart,pStep,pClose,pFail])
 
   const handleImportConfirm=useCallback(async()=>{
     if(!pendingImport) return
     setPendingImport(null);setActiveTab("resumen")
+    const nFile=pendingImport.fileName||"archivo.xlsx"
+    await pStart("Cargando archivo",`${nFile} · ${fmtN(pendingImport.stats.rows)} filas`+(fileQueue.length>0?` · ${fileQueue.length} más en cola`:""),["Combinando con lo ya cargado","Guardando datos del dashboard","Guardando datos del archivo","Guardando detalle cliente × artículo","Actualizando registro de archivos"],"ti-upload")
     setSaveStage("merging");setSaveProgress(15);await new Promise(r=>setTimeout(r,0))
-    const mc=mergeCubes(records,pendingImport.newCube),ma=mergeArts(articulos||[],pendingImport.newArts)
+    let mc
+    try{mc=mergeCubes(records,pendingImport.newCube)}
+    catch(e){console.error("Combinar:",e);setSaveStage("error");setSaveMsg(errMsg(e));pFail(new Error(`No se pudo combinar "${nFile}" con lo ya cargado: ${errMsg(e)}. No se guardó nada.`));return}
+    const ma=mergeArts(articulos||[],pendingImport.newArts)
     const mpa=pendingImport.newMProvArts||{},mra=pendingImport.newMRuboArts||{}
     const mcla=pendingImport.newMCliArts||{},macli=pendingImport.newMArtCli||{}
     const map=pendingImport.newMArtPeriod||[]
@@ -2517,7 +2617,9 @@ function App(){
     setCube(mc);setArticulos(ma);setMeta(nm);setProvArts(mpa);setRuboArts(mra);setArtPeriod(map);setCliArts(mcla);setArtCli(macli)
     setSaveStage("saving");setSaveProgress(70);await new Promise(r=>setTimeout(r,0))
     try{
-      const kb=await saveData(mc,ma,nm,mpa,mra,map,mcla,macli)
+      await pStep(1)
+      const kb=await saveData(mc,ma,nm,mpa,mra,map,mcla,macli,onSaveProg)
+      await pStep(2)
       const nuevaCapa={
         id:Date.now()+"-"+Math.random().toString(36).slice(2,7),
         name:pendingImport.fileName||"archivo.xlsx",
@@ -2525,16 +2627,19 @@ function App(){
         rows:pendingImport.stats.rows,ventas:pendingImport.stats.ventas,unidades:pendingImport.stats.unidades,
         periods:pendingImport.stats.periods,colsMeta:pendingImport.meta,
       }
-      await dbSet(CDK+nuevaCapa.id,JSON.stringify({
+      await dbSetProg(CDK+nuevaCapa.id,JSON.stringify({
         cube:compressCube(pendingImport.newCube),arts:compressArts(pendingImport.newArts),
         provArts:pendingImport.newProvArts||{},ruboArts:pendingImport.newRuboArts||{},artPeriod:pendingImport.newArtPeriod||[],
         cliArts:pendingImport.newCliArts||{},artCli:pendingImport.newArtCli||{},
-      }))
+      }),"los datos del archivo",onSaveProg,0,1)
+      await pStep(3)
       const nFact=pendingImport.newCliArtFact||[]
+      let factWarn=""
       if(nFact.length>0){
-        try{await dbSet(CAFK+nuevaCapa.id,JSON.stringify(compressCliArtFact(nFact)));nuevaCapa.hasCliArtFact=true;setCafByCapa(prev=>({...prev,[nuevaCapa.id]:nFact}))}
-        catch(e){console.warn("No se pudo guardar el detalle cliente×artículo:",e)}
+        try{await dbSetProg(CAFK+nuevaCapa.id,JSON.stringify(compressCliArtFact(nFact)),"el detalle cliente × artículo",onSaveProg,0,1);nuevaCapa.hasCliArtFact=true;setCafByCapa(prev=>({...prev,[nuevaCapa.id]:nFact}))}
+        catch(e){console.warn("No se pudo guardar el detalle cliente×artículo:",e);factWarn=" · sin detalle cliente×artículo"}
       }
+      await pStep(4)
       const nuevasCapas=[...capas,nuevaCapa]
       try{await saveCapasIndex(nuevasCapas)}
       catch(e){console.error("Registro de archivos no guardado:",e);throw new Error(`Las ventas de "${nuevaCapa.name}" se guardaron, pero no su registro en Archivos importados (${errMsg(e)}). Usá "Eliminar todo" y volvé a cargar.`)}
@@ -2544,34 +2649,55 @@ function App(){
         setFileQueue(resto)
         setSaveMsg(`Guardado · ${fmtN(kb)} KB · siguiente: ${next.name}`)
         setSaveStage("saved");setSaveProgress(100)
-        await new Promise(r=>setTimeout(r,600))
+        pDone(`Listo${factWarn} · sigue ${next.name}`)
+        await new Promise(r=>setTimeout(r,900))
         setSaveStage("idle");setSaveProgress(0);setSaveMsg("")
         await parseFile(next)
       } else {
         setSaveStage("saved");setSaveProgress(100);setSaveMsg(`Guardado · ${fmtN(kb)} KB`)
+        pDone(`Listo · archivo agregado${factWarn}`)
+        setTimeout(()=>{if(progRef.current&&progRef.current.done) pClose()},1800)
         setTimeout(()=>{setSaveStage("idle");setSaveProgress(0);setSaveMsg("")},5000)
       }
-    }catch(e){setSaveStage("error");setSaveProgress(0);setSaveMsg(errMsg(e))}
-  },[pendingImport,records,articulos,meta,capas,fileQueue,parseFile])
+    }catch(e){setSaveStage("error");setSaveProgress(0);setSaveMsg(errMsg(e));setFileQueue([]);pFail(new Error(`${errMsg(e)}\n\nSe frenó la carga de "${nFile}"`+(fileQueue.length>0?` y de los ${fileQueue.length} archivos que seguían en cola.`:".")))}
+  },[pendingImport,records,articulos,meta,capas,fileQueue,parseFile,pStart,pStep,pDone,pFail,pClose,onSaveProg])
 
-  const handleClear=async()=>{if(!confirm("¿Eliminar todos los datos?")) return;await clearData();try{await dbDelete(CK)}catch(e){};await Promise.all([dbDeletePrefix(CAFK),dbDeletePrefix(CDK)].map(pr=>pr.catch(e=>console.warn("Borrado por prefijo:",e))));setCafByCapa({});setCube([]);setArticulos([]);setMeta({});setProvArts({});setRuboArts({});setArtPeriod([]);setCliArts({});setArtCli({});setCapas([])}
+  const handleClear=async()=>{if(!confirm("¿Eliminar todos los datos?")) return
+    await pStart("Eliminando todos los archivos",`${capas.length} archivo${capas.length===1?"":"s"} cargado${capas.length===1?"":"s"}`,["Borrando datos del dashboard","Borrando registro y detalle de cada archivo"],"ti-trash")
+    try{await clearData()}catch(e){console.error("Eliminar todo:",e);pFail(new Error(`No se pudieron borrar los datos: ${errMsg(e)}. Puede que haya quedado parte cargada; recargá la página para ver el estado real.`),false);return}
+    await pStep(1)
+    try{await dbDelete(CK)}catch(e){};await Promise.all([dbDeletePrefix(CAFK),dbDeletePrefix(CDK)].map(pr=>pr.catch(e=>console.warn("Borrado por prefijo:",e))))
+    pDone("Listo · no quedan archivos cargados");setTimeout(()=>{if(progRef.current&&progRef.current.done) pClose()},1800)
+    setCafByCapa({});setCube([]);setArticulos([]);setMeta({});setProvArts({});setRuboArts({});setArtPeriod([]);setCliArts({});setArtCli({});setCapas([])}
 
-  const handleDeleteCapa=useCallback(async id=>{
+  const handleDeleteCapa=useCallback(async(id,skipConfirm)=>{
     const capa=capas.find(c=>c.id===id);if(!capa) return
-    if(!confirm(`¿Eliminar "${capa.name}"? Se recalculará el dashboard con los archivos restantes.`)) return
+    if(busyCapaId&&!skipConfirm) return
+    if(!skipConfirm&&!confirm(`¿Eliminar "${capa.name}"? Se recalculará el dashboard con los archivos restantes.`)) return
     const nuevasCapas=capas.filter(c=>c.id!==id)
+    progRetryRef.current=()=>handleDeleteCapa(id,true)
+    setBusyCapaId(id)
+    const fallo=(e,msg)=>{console.error("Eliminar archivo:",e);setBusyCapaId(null);pFail(new Error(`${msg}\n\nDetalle: ${errMsg(e)}`),true)}
     // v38: el detalle del archivo se borra recién DESPUÉS de guardar el recálculo; si algo falla, el archivo queda intacto
     const borrarDetalle=async()=>{if(capa.hasCliArtFact){try{await dbDelete(CAFK+id)}catch(e){}};try{await dbDelete(CDK+id)}catch(e){}}
     if(nuevasCapas.length===0){
-      try{await clearData();await dbDelete(CK)}catch(e){console.error("Eliminar archivo:",e);alert(`No se pudo eliminar "${capa.name}". El archivo sigue cargado.\n\nDetalle: ${errMsg(e)}`);return}
+      await pStart("Eliminando archivo",`${capa.name} · era el único archivo cargado`,["Borrando datos del dashboard","Borrando detalle del archivo"],"ti-trash")
+      try{await clearData();await dbDelete(CK)}catch(e){fallo(e,`No se pudo eliminar "${capa.name}". El archivo sigue cargado.`);return}
+      await pStep(1)
       await borrarDetalle()
       setCafByCapa({});setCube([]);setArticulos([]);setMeta({});setProvArts({});setRuboArts({});setArtPeriod([]);setCliArts({});setArtCli({});setCapas([])
+      setBusyCapaId(null);pDone("Listo · no quedan archivos cargados");setTimeout(()=>{if(progRef.current&&progRef.current.done) pClose()},1800)
       return
     }
+    await pStart("Eliminando archivo",`${capa.name} · quedan ${nuevasCapas.length} archivo${nuevasCapas.length===1?"":"s"}`,["Descargando archivos restantes","Recalculando totales","Guardando datos del dashboard","Actualizando registro de archivos","Borrando detalle del archivo"],"ti-trash")
     let mc=[],ma=[],mpa={},mra={},map=[],mm={totalRows:0},mcla={},macli={}
     let payloads
-    try{payloads=await Promise.all(nuevasCapas.map(c=>getCapaPayload(c).catch(e=>{throw new Error(`Archivo "${c.name}": ${errMsg(e)}`)})))}
-    catch(e){console.error("Recalcular:",e);alert(`No se pudo eliminar "${capa.name}" (no se modificó nada).\n\nDetalle: ${errMsg(e)}`);return}
+    let bajados=0
+    pUpd({detail:`Descargando 0 de ${nuevasCapas.length}`})
+    try{payloads=await Promise.all(nuevasCapas.map(c=>getCapaPayload(c).then(p=>{bajados++;pUpd({detail:`Descargando ${bajados} de ${nuevasCapas.length} · ${c.name}`,frac:bajados/nuevasCapas.length});return p}).catch(e=>{throw new Error(`Archivo "${c.name}": ${errMsg(e)}`)})))}
+    catch(e){fallo(e,`No se pudo eliminar "${capa.name}" (no se modificó nada).`);return}
+    await pStep(1,`Combinando ${nuevasCapas.length} archivo${nuevasCapas.length===1?"":"s"}`)
+    try{
     nuevasCapas.forEach((c0,i)=>{const c={...c0,...payloads[i]}
       mc=mergeCubes(mc,decompressCube(c.cube));ma=mergeArts(ma,decompressArts(c.arts))
       mpa=mergeXRef(mpa,c.provArts||{},20);mra=mergeXRef(mra,c.ruboArts||{},20)
@@ -2579,12 +2705,15 @@ function App(){
       map=mergeArtPeriod(map,c.artPeriod||[])
       mm={...mm,...(c.colsMeta||{}),totalRows:mm.totalRows+(c.rows||0)}
     })
-    try{await saveData(mc,ma,mm,mpa,mra,map,mcla,macli);await saveCapasIndex(nuevasCapas)}
-    catch(e){console.error("Guardar recálculo:",e);alert(`No se pudo guardar el recálculo al eliminar "${capa.name}". El archivo sigue cargado; probá de nuevo en un rato.\n\nDetalle: ${errMsg(e)}`);return}
+    }catch(e){fallo(e,`No se pudo recalcular al eliminar "${capa.name}" (no se modificó nada).`);return}
+    try{await pStep(2);await saveData(mc,ma,mm,mpa,mra,map,mcla,macli,onSaveProg);await pStep(3);await saveCapasIndex(nuevasCapas)}
+    catch(e){fallo(e,`No se pudo guardar el recálculo al eliminar "${capa.name}". El archivo sigue figurando en la lista; podés reintentar ahora o en un rato.`);return}
+    await pStep(4)
     await borrarDetalle()
     setCafByCapa(prev=>{const o={...prev};delete o[id];return o})
     setCube(mc);setArticulos(ma);setMeta(mm);setProvArts(mpa);setRuboArts(mra);setArtPeriod(map);setCliArts(mcla);setArtCli(macli);setCapas(nuevasCapas.map(capaLight))
-  },[capas])
+    setBusyCapaId(null);pDone("Listo · dashboard recalculado");setTimeout(()=>{if(progRef.current&&progRef.current.done) pClose()},1800)
+  },[capas,busyCapaId,pStart,pStep,pUpd,pDone,pFail,pClose,onSaveProg])
 
   const exportarPDF=useCallback(async()=>{
     const btn=document.getElementById("btnExportPDF")
@@ -2857,7 +2986,8 @@ function App(){
       <style>{`select option{background:${CARD};color:${TEXT}} input::placeholder{color:${MUTED2}} .rank-row:hover{background:rgba(255,255,255,0.025)}`}</style>
       {rawHeaders&&<MappingModal headers={rawHeaders} queueRemaining={fileQueue.length} onConfirm={handleMappingConfirm} onCancel={()=>{setRawHeaders(null);setRawRows(null);setFileQueue([])}}/>}
       {pendingImport&&<ConfirmImportModal stats={pendingImport.stats} queueRemaining={fileQueue.length} onConfirm={handleImportConfirm} onCancel={()=>{setPendingImport(null);setFileQueue([])}}/>}
-      {showFilesPanel&&<ImportedFilesPanel capas={capas} onAdd={()=>{setShowFilesPanel(false);fileRef.current&&fileRef.current.click()}} onDelete={handleDeleteCapa} onClearAll={handleClear} onClose={()=>setShowFilesPanel(false)}/>}
+      {showFilesPanel&&<ImportedFilesPanel capas={capas} onAdd={()=>{setShowFilesPanel(false);fileRef.current&&fileRef.current.click()}} onDelete={handleDeleteCapa} onClearAll={handleClear} onClose={()=>setShowFilesPanel(false)} busyId={busyCapaId}/>}
+      {prog&&<ProgressModal prog={prog} onClose={pClose} onRetry={()=>{const f=progRetryRef.current;if(f) f()}}/>}
 
       <div style={{display:"flex",flex:1,overflow:"hidden",minHeight:"100vh"}}>
 
