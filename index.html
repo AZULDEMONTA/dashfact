@@ -2358,6 +2358,194 @@ function AgenteIATab({records,meta}){
     </div>
   )
 }
+/* ─── TABLERO DE CONTROL (v41) ──────────────────────────────────────────────── */
+// Concentración de la venta por cliente (Pareto / ABC) + clientes que compraron en el período filtrado.
+// Un cliente cuenta como comprador si su venta neta en el período es > 0. "Sin cliente" queda afuera.
+function TableroControlTab({filteredRecords,baseRecords,meta,fDesde,fHasta}){
+  const[pct,setPct]=useState(80)
+  const[showAll,setShowAll]=useState(false)
+  const[search,setSearch]=useState("")
+  const aggCli=recs=>{
+    const m={}
+    recs.forEach(r=>{const k=r.cliente;if(!k||k==="Sin cliente") return;if(!m[k]) m[k]={name:k,ventas:0,cantidad:0};m[k].ventas+=r.precio;m[k].cantidad+=r.cantidad})
+    return Object.values(m).filter(c=>c.ventas>0)
+  }
+  const clientes=React.useMemo(()=>{
+    const l=aggCli(filteredRecords).sort((a,b)=>b.ventas-a.ventas)
+    const tot=l.reduce((s,c)=>s+c.ventas,0)||1
+    let acc=0;l.forEach((c,i)=>{acc+=c.ventas;c.cum=acc/tot*100;c.pos=i+1})
+    return l
+    // eslint-disable-next-line
+  },[filteredRecords])
+  const N=clientes.length
+  const total=clientes.reduce((s,c)=>s+c.ventas,0)
+
+  // Rango de períodos efectivo (si la barra está en "Todos", se toma el mín/máx de lo filtrado)
+  const rango=React.useMemo(()=>{
+    let mn=null,mx=null
+    filteredRecords.forEach(r=>{const p=toPeriod(r.y,r.m);if(!(p>0)) return;if(mn===null||p<mn) mn=p;if(mx===null||p>mx) mx=p})
+    const d=fDesde!=="__ALL__"?parseInt(fDesde):mn,h=fHasta!=="__ALL__"?parseInt(fHasta):mx
+    return d&&h?{d,h}:null
+  },[filteredRecords,fDesde,fHasta])
+  // Período anterior de igual duración (mismos filtros salvo fechas)
+  const prev=React.useMemo(()=>{
+    if(!rango) return null
+    const idx=p=>Math.floor(p/100)*12+(p%100),toP=i=>Math.floor(i/12)*100+(i%12)
+    const L=idx(rango.h)-idx(rango.d)+1
+    const pd=toP(idx(rango.d)-L),ph=toP(idx(rango.d)-1)
+    const pr=(baseRecords||[]).filter(r=>{const p=toPeriod(r.y,r.m);return p>=pd&&p<=ph})
+    if(pr.length===0) return null
+    return{n:aggCli(pr).length,pd,ph}
+    // eslint-disable-next-line
+  },[baseRecords,rango])
+
+  if(!meta?.hasCliente) return(
+    <div className="panel-card" style={{textAlign:"center",padding:32,color:MUTED}}>No hay datos de clientes para armar el tablero.</div>
+  )
+
+  const posFor=p=>{const i=clientes.findIndex(c=>c.cum>=p-1e-9);return i<0?N:i+1}
+  const pos=N>0?posFor(pct):0
+  const corte=N>0?clientes[pos-1]:null
+  const pA=N>0?posFor(80):0,pB=N>0?posFor(95):0
+  const delta=prev?N-prev.n:null
+  const fmtP1=v=>v.toFixed(1).replace(".",",")+"%"
+  const rangoTxt=rango?(rango.d===rango.h?periodLabel(rango.d,true):`${periodLabel(rango.d,true)} – ${periodLabel(rango.h,true)}`):""
+
+  // Curva Pareto (SVG). Para carteras grandes se muestrea para no dibujar miles de puntos.
+  const W=640,H=220,pl=40,pr=12,pt=10,pb=26,iw=W-pl-pr,ih=H-pt-pb
+  const sx=i=>pl+iw*(N>0?i/N:0),sy=v=>pt+ih*(1-v/100)
+  let path=""
+  if(N>0){
+    const step=Math.max(1,Math.floor(N/500))
+    path=`M${sx(0)},${sy(0)}`
+    for(let i=0;i<N;i+=step) path+=` L${sx(i+1).toFixed(1)},${sy(clientes[i].cum).toFixed(1)}`
+    path+=` L${sx(N).toFixed(1)},${sy(clientes[N-1].cum).toFixed(1)}`
+  }
+  const xTicks=N>0?[...new Set([1,Math.round(N*0.25),Math.round(N*0.5),Math.round(N*0.75),N].filter(v=>v>=1))]:[]
+
+  const qn=search.trim().toLowerCase()
+  const dentro=clientes.slice(0,pos).filter(c=>!qn||c.name.toLowerCase().includes(qn))
+  const listShown=showAll?dentro:dentro.slice(0,15)
+
+  const kpiBox={background:CARD,border:`1px solid ${BORDER2}`,borderRadius:12,padding:"14px 16px"}
+  const lbl={fontSize:11,color:MUTED,textTransform:"uppercase",letterSpacing:0.8,marginBottom:6}
+  const big={fontSize:24,fontWeight:500,color:TEXT,lineHeight:1.1}
+  const sub={fontSize:11.5,color:MUTED2,marginTop:5}
+
+  return(
+    <div style={{display:"flex",flexDirection:"column",gap:14}}>
+      {/* KPIs de clientes compradores */}
+      <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(180px,1fr))",gap:12}}>
+        <div style={{...kpiBox,borderTop:`2px solid ${BRAND}`}}>
+          <div style={lbl}>Clientes que compraron</div>
+          <div style={{...big,color:BRAND}}>{fmtN(N)}</div>
+          <div style={sub}>{rangoTxt||"período filtrado"}</div>
+        </div>
+        <div style={kpiBox}>
+          <div style={lbl}>Vs período anterior</div>
+          {prev?(<>
+            <div style={{...big,color:delta>=0?ACCENT2:ACCENT5}}>{delta>=0?`+${fmtN(delta)}`:`– ${fmtN(Math.abs(delta))}`}</div>
+            <div style={sub}>{fmtN(prev.n)} clientes en {prev.pd===prev.ph?periodLabel(prev.pd,true):`${periodLabel(prev.pd,true)} – ${periodLabel(prev.ph,true)}`}</div>
+          </>):(<>
+            <div style={{...big,color:MUTED2}}>—</div>
+            <div style={sub}>Sin datos del período anterior</div>
+          </>)}
+        </div>
+        <div style={kpiBox}>
+          <div style={lbl}>Venta total</div>
+          <div style={big}>{fmtM(total)}</div>
+          <div style={sub}>de los clientes compradores</div>
+        </div>
+        <div style={kpiBox}>
+          <div style={lbl}>Facturación promedio</div>
+          <div style={big}>{fmtM(N>0?total/N:0)}</div>
+          <div style={sub}>por cliente comprador</div>
+        </div>
+      </div>
+
+      {/* Concentración */}
+      <div className="panel-card">
+        <div style={{display:"flex",alignItems:"center",gap:12,flexWrap:"wrap",marginBottom:12}}>
+          <span style={{fontSize:9,textTransform:"uppercase",letterSpacing:1.5,color:MUTED2,fontWeight:500}}>Concentración de la venta</span>
+          <div style={{display:"flex",gap:4,marginLeft:"auto"}}>
+            {[50,70,80,90].map(v=>(
+              <button key={v} onClick={()=>setPct(v)} style={{padding:"4px 10px",fontSize:11,borderRadius:6,background:pct===v?BRAND_LIGHT:"transparent",border:`1px solid ${pct===v?BRAND:BORDER2}`,color:pct===v?BRAND:MUTED}}>{v}%</button>
+            ))}
+          </div>
+        </div>
+        <div style={{display:"flex",alignItems:"center",gap:12,marginBottom:14}}>
+          <span style={{fontSize:12,color:MUTED,whiteSpace:"nowrap"}}>Porcentaje de la venta</span>
+          <input type="range" min="5" max="100" step="1" value={pct} onChange={e=>setPct(parseInt(e.target.value))} style={{flex:1,padding:0,border:"none",background:"transparent",accentColor:BRAND}}/>
+          <span style={{fontSize:14,fontWeight:600,color:BRAND,minWidth:44,textAlign:"right"}}>{pct}%</span>
+        </div>
+
+        {N===0?(
+          <div style={{fontSize:12,color:MUTED,fontStyle:"italic",padding:8}}>No hay clientes con compras en los filtros aplicados.</div>
+        ):(<>
+          <div style={{background:CARD2,border:`1px solid ${BORDER2}`,borderLeft:`3px solid ${BRAND}`,borderRadius:"0 8px 8px 0",padding:"12px 14px",fontSize:14,lineHeight:1.6,color:TEXT,marginBottom:14}}>
+            El <b style={{color:BRAND}}>{pct}%</b> de la venta lo hacen los primeros <b style={{color:BRAND}}>{fmtN(pos)} cliente{pos===1?"":"s"}</b> del ranking, o sea el {fmtP1(pos/N*100)} de los que compraron.
+            <span style={{color:MUTED}}> El corte cae en el puesto {fmtN(pos)}, {corte.name}, con {fmtP1(corte.cum)} acumulado.</span>
+          </div>
+
+          <svg viewBox={`0 0 ${W} ${H}`} width="100%" role="img">
+            <desc>Curva de venta acumulada según la posición en el ranking de clientes</desc>
+            {[0,25,50,75,100].map(v=>(
+              <g key={v}>
+                <line x1={pl} x2={W-pr} y1={sy(v)} y2={sy(v)} stroke={BORDER2} strokeWidth="1"/>
+                <text x={pl-6} y={sy(v)+4} textAnchor="end" fontSize="10" fill={MUTED2} fontFamily="inherit">{v}%</text>
+              </g>
+            ))}
+            {xTicks.map(v=><text key={v} x={sx(v)} y={H-8} textAnchor="middle" fontSize="10" fill={MUTED2} fontFamily="inherit">#{v}</text>)}
+            <path d={`${path} L${sx(N)},${sy(0)} Z`} fill={BRAND} fillOpacity="0.10"/>
+            <path d={path} fill="none" stroke={BRAND} strokeWidth="2"/>
+            <line x1={pl} x2={sx(pos)} y1={sy(corte.cum)} y2={sy(corte.cum)} stroke={MUTED} strokeDasharray="4 3"/>
+            <line x1={sx(pos)} x2={sx(pos)} y1={sy(corte.cum)} y2={sy(0)} stroke={MUTED} strokeDasharray="4 3"/>
+            <circle cx={sx(pos)} cy={sy(corte.cum)} r="4.5" fill={BRAND} stroke={BG} strokeWidth="1.5"/>
+          </svg>
+
+          <div style={{display:"grid",gridTemplateColumns:"repeat(3,minmax(0,1fr))",gap:10,marginTop:12}}>
+            {[["A","hasta 80% de la venta",pA,ACCENT2],["B","del 80% al 95%",pB-pA,BRAND],["C","último 5%",N-pB,ACCENT5]].map(([k,d,c,col])=>(
+              <div key={k} style={{background:CARD2,border:`1px solid ${BORDER2}`,borderLeft:`3px solid ${col}`,borderRadius:"0 8px 8px 0",padding:"10px 12px"}}>
+                <div style={{fontSize:10,color:MUTED,textTransform:"uppercase",letterSpacing:0.8}}>Clientes {k} · {d}</div>
+                <div style={{display:"flex",alignItems:"baseline",gap:8,marginTop:4}}>
+                  <span style={{fontSize:20,fontWeight:500,color:col}}>{fmtN(c)}</span>
+                  <span style={{fontSize:11,color:MUTED2}}>{fmtP1(N>0?c/N*100:0)} de los clientes</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </>)}
+      </div>
+
+      {/* Lista de clientes dentro del corte */}
+      {N>0&&(
+        <div className="panel-card">
+          <div style={{display:"flex",alignItems:"center",gap:10,flexWrap:"wrap",marginBottom:10}}>
+            <span style={{fontSize:9,textTransform:"uppercase",letterSpacing:1.5,color:MUTED2,fontWeight:500}}>Clientes dentro del {pct}% ({fmtN(pos)})</span>
+            <input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Buscar cliente…" style={{marginLeft:"auto",width:200}}/>
+          </div>
+          <table style={{width:"100%",borderCollapse:"collapse",fontSize:12}}>
+            <thead><tr>{["#","Cliente","$ Ventas","Part. %","Acumulado"].map(h=>(
+              <th key={h} style={{padding:"6px 8px",textAlign:h==="Cliente"?"left":"right",color:MUTED2,fontSize:9,textTransform:"uppercase",letterSpacing:1,borderBottom:`1px solid ${BORDER}`,whiteSpace:"nowrap"}}>{h}</th>
+            ))}</tr></thead>
+            <tbody>{listShown.map(c=>(
+              <tr key={c.name} style={{borderBottom:`1px solid ${BORDER}`}}>
+                <td style={{padding:"6px 8px",color:MUTED2,fontSize:10,textAlign:"right",width:36}}>{c.pos}</td>
+                <td style={{padding:"6px 8px",color:TEXT,maxWidth:260,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{c.name}</td>
+                <td style={{padding:"6px 8px",color:BRAND,textAlign:"right",fontWeight:500}}>{fmtM(c.ventas)}</td>
+                <td style={{padding:"6px 8px",color:MUTED,textAlign:"right"}}>{fmtP1(total>0?c.ventas/total*100:0)}</td>
+                <td style={{padding:"6px 8px",color:TEXT,textAlign:"right"}}>{fmtP1(c.cum)}</td>
+              </tr>
+            ))}</tbody>
+          </table>
+          {dentro.length===0&&<div style={{fontSize:12,color:MUTED,padding:8}}>Sin resultados</div>}
+          {!showAll&&dentro.length>15&&<button onClick={()=>setShowAll(true)} style={{fontSize:11,color:BRAND,background:"none",border:"none",marginTop:8,padding:0}}>+ Ver {fmtN(dentro.length-15)} más</button>}
+          {showAll&&dentro.length>15&&<button onClick={()=>setShowAll(false)} style={{fontSize:11,color:MUTED,background:"none",border:"none",marginTop:8,padding:0}}>Ver menos ▲</button>}
+        </div>
+      )}
+    </div>
+  )
+}
 function MultiSelect({icon,label,options,selected,onChange,allLabel}){
   const[open,setOpen]=useState(false)
   const[msSearch,setMsSearch]=useState("")
@@ -2964,7 +3152,7 @@ function App(){
   const hasData=records.length>0
   const TABS=[
     {key:"resumen",label:"Resumen",icon:"ti-layout-dashboard"},
-    ...(meta?.hasCliente?[{key:"agente",label:"Agente IA",icon:"ti-sparkles"}]:[]),
+    // v41: Agente IA oculto por ahora (el componente AgenteIATab sigue en el código)
     ...(meta?.hasCliente?[{key:"clientes",label:"Clientes",icon:"ti-building-store",group:"dim"}]:[]),
     ...(hasCanalBase?[{key:"canales",label:"Canales",icon:"ti-tag",group:"dim"}]:[]),
     ...(meta?.hasProveedor?[{key:"proveedores",label:"Proveedores",icon:"ti-truck",group:"dim"}]:[]),
@@ -2978,6 +3166,7 @@ function App(){
     ...((meta?.hasCliente)?[{key:"clientes-periodo",label:"Clientes × Período",icon:"ti-table",group:"analisis"}]:[]),
     ...((meta?.hasProveedor||meta?.hasRubro||meta?.hasVendedor||meta?.hasCliente||meta?.hasProvincia||meta?.hasZona||meta?.hasEmpresa||meta?.hasLocalidad||meta?.hasArticulo)?[{key:"comparacion",label:"Comparación",icon:"ti-arrows-diff",group:"analisis"}]:[]),
   ]
+  TABS.push(...(meta?.hasCliente?[{key:"tablero",label:"Tablero de control",icon:"ti-gauge",group:"bottom"}]:[]))
   const TAB_GROUPS=[{key:"dim",label:"Rankings"},{key:"prod",label:"Producto"},{key:"analisis",label:"Análisis Temporal"}]
   const safeTab=TABS.find(t=>t.key===activeTab)?activeTab:"resumen"
 
@@ -3032,6 +3221,13 @@ function App(){
               </div>
             )
           })}
+          {TABS.filter(t=>t.group==="bottom").map(t=>(
+            <div key={t.key} className={`nav-item${safeTab===t.key?" active":""}`} onClick={()=>setActiveTab(t.key)} title={t.label} style={{marginTop:6,borderTop:`1px solid ${BORDER}`}}>
+              <i className={`ti ${t.icon||"ti-circle"}`} aria-hidden="true"/>
+              <span className="nav-label">{t.label}</span>
+              {safeTab===t.key&&<div className="nav-dot"/>}
+            </div>
+          ))}
           <div style={{flex:1}}/>
           <div style={{borderTop:`1px solid ${BORDER}`,paddingTop:8,flexShrink:0}}>
             <div className="nav-item" onClick={()=>setShowFilesPanel(true)} title="Importar Excel" style={{color:BRAND}}>
@@ -3149,6 +3345,7 @@ function App(){
                 {safeTab==="provincias"&&<DetailTab data={pciaData} hasCantidad={meta?.hasCantidad} totalVentas={totalVentas} totalUnidades={totalUnidades} dimLabel="Provincia" color={ACCENT7}/>}
                 {safeTab==="agente"&&<AgenteIATab records={records} meta={meta}/>}
                 {safeTab==="clientes-periodo"&&<ClientesPeriodoTab filteredRecords={filtered} meta={meta}/>}
+                {safeTab==="tablero"&&<TableroControlTab filteredRecords={filtered} baseRecords={cmpFiltered} meta={meta} fDesde={fDesde} fHasta={fHasta}/>}
                 {safeTab==="comparacion"&&<ComparacionTab records={cmpFiltered} provArts={provArts} ruboArts={ruboArts} artPeriod={cmpArtPeriod} meta={{...meta,hasCanal:hasCanalBase}}/>}
               </>
             )}
