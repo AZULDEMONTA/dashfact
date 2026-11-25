@@ -777,6 +777,9 @@ function RentabilidadSection({data,artData,hasCantidad}){
 }
 function VendedoresTab({filteredRecords,meta,totalVentas,totalUnidades}){
   const[sel,setSel]=useState(null)
+  // v42: vista Por empresa (vendedor × empresa) con % por fila (mix) o por columna (participación)
+  const[vistaV,setVistaV]=useState("ranking")
+  const[modoPctE,setModoPctE]=useState("fila")
   const vendMap={}
   filteredRecords.forEach(r=>{
     const k=r.vendedor||"Sin vendedor"
@@ -789,6 +792,22 @@ function VendedoresTab({filteredRecords,meta,totalVentas,totalUnidades}){
   const vl=Object.values(vendMap).sort((a,b)=>b.ventas-a.ventas)
   vl.forEach((v,i)=>v.color=VENDOR_COLORS[i%VENDOR_COLORS.length])
   const maxV=vl[0]?.ventas||1
+  const showEmp=!!meta?.hasEmpresa
+  const EMP_COLORS=[BRAND,"#22C55E","#60A5FA","#EF4444","#A78BFA","#F97316","#FFD95A","#86EFAC","#F472B6","#94A3B8"]
+  const empTot={},vxe={}
+  if(showEmp) filteredRecords.forEach(r=>{
+    const v=r.vendedor||"Sin vendedor",e=r.empresa||"Sin empresa"
+    empTot[e]=(empTot[e]||0)+r.precio
+    if(!vxe[v]) vxe[v]={}
+    vxe[v][e]=(vxe[v][e]||0)+r.precio
+  })
+  const empList=Object.keys(empTot).sort((x,y)=>empTot[y]-empTot[x])
+  const empColor={};empList.forEach((e,i)=>empColor[e]=EMP_COLORS[i%EMP_COLORS.length])
+  const pctE=(val,vTot,e)=>modoPctE==="fila"?(vTot>0?val/vTot*100:0):(empTot[e]>0?val/empTot[e]*100:0)
+  const segBtn=(on)=>({border:"none",borderRadius:0,cursor:"pointer",fontSize:12,padding:"7px 14px",fontWeight:on?600:400,background:on?BRAND:"transparent",color:on?"#1A1200":MUTED})
+  const segWrap={display:"inline-flex",border:`1px solid ${BORDER2}`,borderRadius:8,overflow:"hidden"}
+  const thS={fontSize:9,textTransform:"uppercase",letterSpacing:1.2,color:MUTED,fontWeight:500,padding:"8px 10px",textAlign:"right",borderBottom:`1px solid ${BORDER}`,whiteSpace:"nowrap"}
+  const tdS={padding:"8px 10px",textAlign:"right",borderBottom:`1px solid ${BORDER}`,verticalAlign:"top",whiteSpace:"nowrap"}
   return(
     <div style={{display:"flex",flexDirection:"column",gap:14}}>
       <div style={{display:"flex",gap:10,flexWrap:"wrap"}}>
@@ -797,7 +816,68 @@ function VendedoresTab({filteredRecords,meta,totalVentas,totalUnidades}){
         {meta?.hasCantidad&&<KpiCard icon="📦" label="Unidades" value={fmtU(totalUnidades)} sub="período" accent={ACCENT2}/>}
         {vl[0]&&<KpiCard icon="🏆" label="Líder" value={vl[0].name} sub={`${fmtM(vl[0].ventas)} · ${fmtPct(totalVentas>0?vl[0].ventas/totalVentas*100:0)}`} accent={ACCENT4}/>}
       </div>
-      <div style={{background:CARD,border:`1px solid ${BORDER}`,borderRadius:10,padding:"18px 20px",}}>
+      {showEmp&&<div style={{display:"flex",gap:10,flexWrap:"wrap",alignItems:"center"}}>
+        <div style={segWrap}>
+          <button style={segBtn(vistaV==="ranking")} onClick={()=>setVistaV("ranking")}>Ranking</button>
+          <button style={segBtn(vistaV==="empresa")} onClick={()=>setVistaV("empresa")}>Por empresa</button>
+        </div>
+        {vistaV==="empresa"&&<div style={segWrap}>
+          <button style={segBtn(modoPctE==="fila")} onClick={()=>setModoPctE("fila")}>Mix del vendedor</button>
+          <button style={segBtn(modoPctE==="col")} onClick={()=>setModoPctE("col")}>Participación en empresa</button>
+        </div>}
+      </div>}
+      {showEmp&&vistaV==="empresa"&&(
+        <div style={{background:CARD,border:`1px solid ${BORDER}`,borderRadius:10,padding:"18px 20px"}}>
+          <div style={{fontSize:9,textTransform:"uppercase",letterSpacing:1.5,color:MUTED,marginBottom:10}}>Vendedores por empresa</div>
+          <div style={{display:"flex",gap:14,flexWrap:"wrap",marginBottom:12}}>
+            {empList.map(e=><span key={e} style={{fontSize:11,color:MUTED,display:"inline-flex",alignItems:"center",gap:6}}><span style={{width:10,height:10,borderRadius:2,background:empColor[e],display:"inline-block"}}/>{e}</span>)}
+          </div>
+          <div style={{marginBottom:16}}>
+            {modoPctE==="fila"
+              ?vl.map(v=>(
+                <div key={v.name} style={{display:"flex",alignItems:"center",gap:10,marginBottom:6}}>
+                  <span style={{fontSize:12,color:TEXT,width:140,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",flexShrink:0}} title={v.name}>{v.name}</span>
+                  <div style={{flex:1,display:"flex",height:14,borderRadius:3,overflow:"hidden",background:BORDER2}}>
+                    {empList.map(e=>{const val=(vxe[v.name]||{})[e]||0;if(!val||v.ventas<=0) return null;return<div key={e} title={`${e}: ${fmtM(val)} · ${fmtPct(val/v.ventas*100)}`} style={{width:`${val/v.ventas*100}%`,background:empColor[e]}}/>})}
+                  </div>
+                </div>))
+              :empList.map(e=>(
+                <div key={e} style={{display:"flex",alignItems:"center",gap:10,marginBottom:6}}>
+                  <span style={{fontSize:12,color:TEXT,width:140,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",flexShrink:0}} title={e}>{e}</span>
+                  <div style={{flex:1,display:"flex",height:14,borderRadius:3,overflow:"hidden",background:BORDER2,gap:1}}>
+                    {vl.map(v=>{const val=(vxe[v.name]||{})[e]||0;if(!val||empTot[e]<=0) return null;return<div key={v.name} title={`${v.name}: ${fmtM(val)} · ${fmtPct(val/empTot[e]*100)}`} style={{width:`${val/empTot[e]*100}%`,background:v.color}}/>})}
+                  </div>
+                </div>))}
+          </div>
+          <div style={{overflowX:"auto"}}>
+            <table style={{width:"100%",borderCollapse:"collapse",fontSize:12}}>
+              <thead><tr>
+                <th style={{...thS,textAlign:"left"}}>Vendedor</th>
+                {empList.map(e=><th key={e} style={thS}><span style={{display:"inline-block",width:8,height:8,borderRadius:2,background:empColor[e],marginRight:6}}/>{e}</th>)}
+                <th style={thS}>Total</th>
+              </tr></thead>
+              <tbody>
+                {vl.map(v=>(
+                  <tr key={v.name} className="rank-row">
+                    <td style={{...tdS,textAlign:"left",color:TEXT}}><span style={{display:"inline-block",width:8,height:8,borderRadius:"50%",background:v.color,marginRight:8}}/>{v.name}</td>
+                    {empList.map(e=>{const val=(vxe[v.name]||{})[e]||0;return(
+                      <td key={e} style={tdS}>
+                        {val?<><div style={{color:TEXT}}>{fmtM(val)}</div><div style={{fontSize:10,color:MUTED}}>{fmtPct(pctE(val,v.ventas,e))}</div></>:<span style={{color:MUTED2}}>—</span>}
+                      </td>)})}
+                    <td style={tdS}><div style={{color:BRAND,fontWeight:500}}>{fmtM(v.ventas)}</div><div style={{fontSize:10,color:MUTED}}>{fmtPct(totalVentas>0?v.ventas/totalVentas*100:0)} del total</div></td>
+                  </tr>))}
+                <tr>
+                  <td style={{...tdS,textAlign:"left",color:TEXT,fontWeight:600,borderTop:`1px solid ${BORDER2}`}}>Total</td>
+                  {empList.map(e=><td key={e} style={{...tdS,borderTop:`1px solid ${BORDER2}`}}><div style={{color:TEXT,fontWeight:600}}>{fmtM(empTot[e])}</div><div style={{fontSize:10,color:MUTED}}>{fmtPct(totalVentas>0?empTot[e]/totalVentas*100:0)}</div></td>)}
+                  <td style={{...tdS,borderTop:`1px solid ${BORDER2}`}}><div style={{color:BRAND,fontWeight:600}}>{fmtM(totalVentas)}</div><div style={{fontSize:10,color:MUTED}}>100%</div></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div style={{fontSize:11,color:MUTED,marginTop:10}}>{modoPctE==="fila"?"Cada fila suma 100%: cómo reparte su venta cada vendedor entre empresas.":"Cada columna suma 100%: qué parte de la venta de cada empresa hizo cada vendedor."}</div>
+        </div>
+      )}
+      {(!showEmp||vistaV==="ranking")&&<div style={{background:CARD,border:`1px solid ${BORDER}`,borderRadius:10,padding:"18px 20px",}}>
         <div style={{fontSize:9,textTransform:"uppercase",letterSpacing:1.5,color:MUTED,marginBottom:14}}>Ranking de vendedores</div>
         {vl.map((v,i)=>(
           <div key={v.name} onClick={()=>setSel(sel===v.name?null:v.name)}
@@ -824,7 +904,7 @@ function VendedoresTab({filteredRecords,meta,totalVentas,totalUnidades}){
           </div>
         ))}
         <div style={{fontSize:11,color:MUTED,marginTop:4}}>Hacé clic en un vendedor para ver su desglose.</div>
-      </div>
+      </div>}
     </div>
   )
 }
