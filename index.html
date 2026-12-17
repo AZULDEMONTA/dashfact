@@ -460,6 +460,39 @@ function MetricToggle({value,onChange}){return(
     ))}
   </div>
 )}
+// v43: orden por columna reutilizable — 1er clic: desc (números) / asc (texto) · 2do: invierte · 3ro: vuelve al orden original
+function useTableSort(){
+  const[sort,setSort]=useState({key:null,dir:"desc"})
+  const onSort=(key,isText)=>setSort(s=>{
+    const first=isText?"asc":"desc"
+    if(s.key!==key) return{key,dir:first}
+    if(s.dir===first) return{key,dir:first==="asc"?"desc":"asc"}
+    return{key:null,dir:"desc"}
+  })
+  return[sort,onSort]
+}
+function sortRowsBy(rows,sort,getVal){
+  if(!sort||sort.key==null) return rows
+  const m=sort.dir==="asc"?1:-1
+  const isNil=v=>v==null||(typeof v==="number"&&isNaN(v))
+  return rows.map((r,i)=>[r,i]).sort((A,B)=>{
+    const a=getVal(A[0],sort.key),b=getVal(B[0],sort.key)
+    const an=isNil(a),bn=isNil(b)
+    if(an&&bn) return A[1]-B[1]
+    if(an) return 1
+    if(bn) return -1
+    const c=(typeof a==="string"||typeof b==="string")?String(a).localeCompare(String(b),"es",{numeric:true,sensitivity:"base"}):a-b
+    return c!==0?c*m:A[1]-B[1]
+  }).map(x=>x[0])
+}
+function SortTh({sk,sort,onSort,isText,style,children}){
+  const on=sort.key===sk
+  return(
+    <th onClick={()=>onSort(sk,isText)} title={on?(sort.dir==="asc"?"Orden ascendente · clic para invertir":"Orden descendente · clic para invertir"):"Ordenar por esta columna"} style={{...style,cursor:"pointer",userSelect:"none"}}>
+      {children}<span style={{marginLeft:4,fontSize:"0.95em",color:on?BRAND:"inherit",opacity:on?1:0.35}}>{on?(sort.dir==="asc"?"▲":"▼"):"↕"}</span>
+    </th>
+  )
+}
 function PeriodSortToggle({dir,onChange}){return(
   <div style={{display:"flex",background:"rgba(255,255,255,0.04)",border:`1px solid ${BORDER2}`,borderRadius:8,padding:2,gap:2}}>
     {[["asc","Más antiguo → reciente"],["desc","Más reciente → antiguo"]].map(([v,label])=>(
@@ -534,6 +567,7 @@ function ArticulosTable({data,hasCantidad,hasRentabilidad,totalVentas,artPeriod,
   const[expanded,setExpanded]=useState(false)
   const[search,setSearch]=useState("")
   const[selArt,setSelArt]=useState(null)
+  const[artSort,onArtSort]=useTableSort()
   const[filterProv,setFilterProv]=useState("__ALL__")
   const[filterRubro,setFilterRubro]=useState("__ALL__")
 
@@ -640,7 +674,10 @@ function ArticulosTable({data,hasCantidad,hasRentabilidad,totalVentas,artPeriod,
 
   const artFiltered=(artBase||[]).filter(d=>d.precio>0&&(!search||d.name.toLowerCase().includes(search.toLowerCase())))
   const totalVentasLocal=artFiltered.reduce((s,d)=>s+d.precio,0)||totalVentas
-  const sorted=metric==="pesos"?[...artFiltered].sort((a,b)=>b.precio-a.precio):[...artFiltered].sort((a,b)=>b.cantidad-a.cantidad)
+  const sorted0=metric==="pesos"?[...artFiltered].sort((a,b)=>b.precio-a.precio):[...artFiltered].sort((a,b)=>b.cantidad-a.cantidad)
+  const artRank={};sorted0.forEach((d,i)=>artRank[d.name]=i+1)
+  const RENT_ORD={Alta:3,Media:2,Baja:1}
+  const sorted=sortRowsBy(sorted0,artSort,(d,k)=>k==="#"?artRank[d.name]:k==="Artículo"?d.name:k==="$ Ventas"||k==="Part. %"?d.precio:k==="Unidades"?d.cantidad:k==="Rentabilidad"?(RENT_ORD[d.rentabilidad]??null):null)
   const shown=expanded?sorted:sorted.slice(0,15)
 
   const inputStyle={background:"rgba(255,255,255,0.05)",border:`1px solid ${BORDER}`,borderRadius:6,color:TEXT,fontSize:12,padding:"5px 10px",outline:"none"}
@@ -725,12 +762,12 @@ function ArticulosTable({data,hasCantidad,hasRentabilidad,totalVentas,artPeriod,
       {artFiltered.length>0&&<div style={{overflowX:"auto"}}>
         <table style={{width:"100%",borderCollapse:"collapse",fontSize:12}}>
           <thead><tr>{["#","Artículo","$ Ventas",...(hasCantidad?["Unidades"]:[]),...(hasRentabilidad?["Rentabilidad"]:[]),"Part. %"].map(h=>(
-            <th key={h} style={{padding:"6px 8px",textAlign:h==="Artículo"?"left":"right",color:MUTED2,fontSize:9,textTransform:"uppercase",letterSpacing:1,borderBottom:`1px solid ${BORDER}`,whiteSpace:"nowrap"}}>{h}</th>
+            <SortTh key={h} sk={h} sort={artSort} onSort={onArtSort} isText={h==="Artículo"||h==="#"} style={{padding:"6px 8px",textAlign:h==="Artículo"?"left":"right",color:MUTED2,fontSize:9,textTransform:"uppercase",letterSpacing:1,borderBottom:`1px solid ${BORDER}`,whiteSpace:"nowrap"}}>{h}</SortTh>
           ))}</tr></thead>
           <tbody>{shown.map((d,i)=>(
             <React.Fragment key={d.name}>
             <tr onClick={()=>setSelArt(selArt===d.name?null:d.name)} style={{borderBottom:`1px solid ${BORDER}`,cursor:"pointer",background:selArt===d.name?BRAND_LIGHT:"transparent"}}>
-              <td style={{padding:"7px 8px",color:MUTED2,fontSize:10,textAlign:"right",width:24}}>{i+1}</td>
+              <td style={{padding:"7px 8px",color:MUTED2,fontSize:10,textAlign:"right",width:24}}>{artRank[d.name]}</td>
               <td style={{padding:"7px 8px",color:TEXT,maxWidth:200,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{d.name}</td>
               <td style={{padding:"7px 8px",color:BRAND,textAlign:"right",fontWeight:500}}>{fmtM(d.precio)}</td>
               {hasCantidad&&<td style={{padding:"7px 8px",color:ACCENT1,textAlign:"right",fontWeight:500}}>{fmtU(d.cantidad)}</td>}
@@ -780,6 +817,7 @@ function VendedoresTab({filteredRecords,meta,totalVentas,totalUnidades}){
   // v42: vista Por empresa (vendedor × empresa) con % por fila (mix) o por columna (participación)
   const[vistaV,setVistaV]=useState("ranking")
   const[modoPctE,setModoPctE]=useState("fila")
+  const[veSort,onVeSort]=useTableSort()
   const vendMap={}
   filteredRecords.forEach(r=>{
     const k=r.vendedor||"Sin vendedor"
@@ -852,12 +890,12 @@ function VendedoresTab({filteredRecords,meta,totalVentas,totalUnidades}){
           <div style={{overflowX:"auto"}}>
             <table style={{width:"100%",borderCollapse:"collapse",fontSize:12}}>
               <thead><tr>
-                <th style={{...thS,textAlign:"left"}}>Vendedor</th>
-                {empList.map(e=><th key={e} style={thS}><span style={{display:"inline-block",width:8,height:8,borderRadius:2,background:empColor[e],marginRight:6}}/>{e}</th>)}
-                <th style={thS}>Total</th>
+                <SortTh sk="__name" sort={veSort} onSort={onVeSort} isText style={{...thS,textAlign:"left"}}>Vendedor</SortTh>
+                {empList.map(e=><SortTh key={e} sk={"e:"+e} sort={veSort} onSort={onVeSort} style={thS}><span style={{display:"inline-block",width:8,height:8,borderRadius:2,background:empColor[e],marginRight:6}}/>{e}</SortTh>)}
+                <SortTh sk="__tot" sort={veSort} onSort={onVeSort} style={thS}>Total</SortTh>
               </tr></thead>
               <tbody>
-                {vl.map(v=>(
+                {sortRowsBy(vl,veSort,(v,k)=>k==="__name"?v.name:k==="__tot"?v.ventas:((vxe[v.name]||{})[k.slice(2)]||0)).map(v=>(
                   <tr key={v.name} className="rank-row">
                     <td style={{...tdS,textAlign:"left",color:TEXT}}><span style={{display:"inline-block",width:8,height:8,borderRadius:"50%",background:v.color,marginRight:8}}/>{v.name}</td>
                     {empList.map(e=>{const val=(vxe[v.name]||{})[e]||0;return(
@@ -1114,6 +1152,7 @@ function EvolucionTab({filteredRecords,meta}){
   const[dim,setDim]=useState(()=>meta?.hasProveedor?"proveedor":meta?.hasRubro?"rubro":"vendedor")
   const[metric,setMetric]=useState("pesos")
   const[sortDir,setSortDir]=useState("asc")
+  const[evSort,onEvSort]=useTableSort()
   const dims=[...(meta?.hasProveedor?[{key:"proveedor",label:"Proveedores",color:BRAND}]:[]),...(meta?.hasRubro?[{key:"rubro",label:"Rubros",color:ACCENT1}]:[]),...(meta?.hasVendedor?[{key:"vendedor",label:"Vendedores",color:ACCENT3}]:[]),...(meta?.hasCliente?[{key:"cliente",label:"Clientes",color:ACCENT2}]:[])]
   const activeDim=dims.find(d=>d.key===dim)||dims[0]
   const chronoPeriods=[...new Set(filteredRecords.map(r=>toPeriod(r.y,r.m)).filter(v=>!isNaN(v)&&v>0))].sort((a,b)=>a-b)
@@ -1163,12 +1202,12 @@ function EvolucionTab({filteredRecords,meta}){
           <div style={{fontSize:9,textTransform:"uppercase",letterSpacing:1.5,color:MUTED,marginBottom:14}}>Tabla período a período — {activeDim?.label}</div>
           <table style={{width:"100%",borderCollapse:"collapse",fontSize:11,minWidth:520}}>
             <thead><tr>
-              <th style={{padding:"6px 10px",textAlign:"left",color:MUTED,fontSize:9,textTransform:"uppercase",borderBottom:`1px solid ${BORDER}`,minWidth:130}}>{activeDim?.label?.replace(/s$/,"")}</th>
-              {periods.map(p=><th key={p} style={{padding:"6px 8px",textAlign:"right",color:MUTED,fontSize:9,borderBottom:`1px solid ${BORDER}`,whiteSpace:"nowrap",minWidth:80}}>{periodLabel(p,true)}</th>)}
-              <th style={{padding:"6px 8px",textAlign:"right",color:MUTED,fontSize:9,borderBottom:`1px solid ${BORDER}`,whiteSpace:"nowrap"}}>Total</th>
+              <SortTh sk="__name" sort={evSort} onSort={onEvSort} isText style={{padding:"6px 10px",textAlign:"left",color:MUTED,fontSize:9,textTransform:"uppercase",borderBottom:`1px solid ${BORDER}`,minWidth:130}}>{activeDim?.label?.replace(/s$/,"")}</SortTh>
+              {periods.map(p=><SortTh key={p} sk={"p:"+p} sort={evSort} onSort={onEvSort} style={{padding:"6px 8px",textAlign:"right",color:MUTED,fontSize:9,borderBottom:`1px solid ${BORDER}`,whiteSpace:"nowrap",minWidth:80}}>{periodLabel(p,true)}</SortTh>)}
+              <SortTh sk="__tot" sort={evSort} onSort={onEvSort} style={{padding:"6px 8px",textAlign:"right",color:MUTED,fontSize:9,borderBottom:`1px solid ${BORDER}`,whiteSpace:"nowrap"}}>Total</SortTh>
             </tr></thead>
             <tbody>
-              {entities.slice(0,20).map(entity=>{
+              {sortRowsBy(entities,evSort,(en,k)=>k==="__name"?en:k==="__tot"?Object.values(matrix[en]).reduce((s,x)=>s+(metric==="pesos"?x.ventas:x.cantidad),0):valFn(en,Number(k.slice(2)))).slice(0,20).map(entity=>{
                 const tot=Object.values(matrix[entity]).reduce((s,x)=>s+(metric==="pesos"?x.ventas:x.cantidad),0)
                 return(
                   <tr key={entity} onMouseEnter={e=>e.currentTarget.style.background='#eef0f8'} onMouseLeave={e=>e.currentTarget.style.background="transparent"} style={{borderBottom:`1px solid ${BORDER}`}}>
@@ -1654,6 +1693,7 @@ function ClientesPeriodoTab({filteredRecords,meta}){
   const[sortDir,setSortDir]=useState("asc")
   const[searchV,setSearchV]=useState("")
   const[searchZ,setSearchZ]=useState("")
+  const[cpSort,onCpSort]=useTableSort()
 
   const vendedores=[...new Set(filteredRecords.map(r=>r.vendedor).filter(Boolean))].sort()
   const zonas=[...new Set(filteredRecords.map(r=>r.zona).filter(Boolean))].sort()
@@ -1780,14 +1820,14 @@ function ClientesPeriodoTab({filteredRecords,meta}){
           <table style={{width:"100%",borderCollapse:"collapse",fontSize:11,minWidth:500}}>
             <thead style={{position:"sticky",top:0,zIndex:10}}>
               <tr style={{background:"#1A1200"}}>
-                <th style={{padding:"10px 14px",textAlign:"left",color:BRAND,fontSize:11,fontWeight:700,textTransform:"uppercase",letterSpacing:1.2,borderBottom:`2px solid ${BRAND}`,position:"sticky",left:0,top:0,background:"#1A1200",minWidth:180,zIndex:11}}>Cliente</th>
-                {periods.map(p=><th key={p} style={{padding:"10px 10px",textAlign:"right",color:BRAND,fontSize:11,fontWeight:700,borderBottom:`2px solid ${BRAND}`,whiteSpace:"nowrap",minWidth:88,letterSpacing:0.5}}>{periodLabel(p,true)}</th>)}
-                <th style={{padding:"10px 10px",textAlign:"right",color:"#FFD95A",fontSize:11,fontWeight:700,textTransform:"uppercase",letterSpacing:1.2,borderBottom:`2px solid ${BRAND}`,whiteSpace:"nowrap"}}>Total</th>
+                <SortTh sk="__name" sort={cpSort} onSort={onCpSort} isText style={{padding:"10px 14px",textAlign:"left",color:BRAND,fontSize:11,fontWeight:700,textTransform:"uppercase",letterSpacing:1.2,borderBottom:`2px solid ${BRAND}`,position:"sticky",left:0,top:0,background:"#1A1200",minWidth:180,zIndex:11}}>Cliente</SortTh>
+                {periods.map(p=><SortTh key={p} sk={"p:"+p} sort={cpSort} onSort={onCpSort} style={{padding:"10px 10px",textAlign:"right",color:BRAND,fontSize:11,fontWeight:700,borderBottom:`2px solid ${BRAND}`,whiteSpace:"nowrap",minWidth:88,letterSpacing:0.5}}>{periodLabel(p,true)}</SortTh>)}
+                <SortTh sk="__tot" sort={cpSort} onSort={onCpSort} style={{padding:"10px 10px",textAlign:"right",color:"#FFD95A",fontSize:11,fontWeight:700,textTransform:"uppercase",letterSpacing:1.2,borderBottom:`2px solid ${BRAND}`,whiteSpace:"nowrap"}}>Total</SortTh>
               </tr>
             </thead>
             <tbody>
               {sortedZonas.map(zona=>{
-                const clients=Object.keys(zoneData[zona]).sort((a,b)=>clientTotal(zona,b)-clientTotal(zona,a))
+                const clients=sortRowsBy(Object.keys(zoneData[zona]).sort((a,b)=>clientTotal(zona,b)-clientTotal(zona,a)),cpSort,(cl,k)=>k==="__name"?cl:k==="__tot"?clientTotal(zona,cl):valFn(zona,cl,Number(k.slice(2))))
                 const ztot=zoneTotal(zona)
                 return(
                   <React.Fragment key={zona}>
@@ -1865,6 +1905,7 @@ function ComparacionTab({records,provArts,ruboArts,artPeriod,meta}){
   const[pYear,setPYear]=React.useState(String(defB))
   const[pf,setPf]=React.useState("0")
   const[pt,setPt]=React.useState("11")
+  const[cmpSort,onCmpSort]=useTableSort()
 
   const isArt=dim==="articulo"
   const hasUnid=!!meta?.hasCantidad
@@ -2124,7 +2165,7 @@ function ComparacionTab({records,provArts,ruboArts,artPeriod,meta}){
             <thead>
               <tr>
                 {tableHeaders.map((h,i)=>(
-                  <th key={i} style={{position:"sticky",top:0,background:CARD,color:ACCENT1,fontWeight:500,fontSize:9,letterSpacing:.6,textTransform:"uppercase",textAlign:i===0?"left":"right",padding:"10px 12px",borderBottom:`1px solid ${BRAND}`,zIndex:1}}>{h}</th>
+                  <SortTh key={i} sk={i} sort={cmpSort} onSort={onCmpSort} isText={i===0} style={{position:"sticky",top:0,background:CARD,color:ACCENT1,fontWeight:500,fontSize:9,letterSpacing:.6,textTransform:"uppercase",textAlign:i===0?"left":"right",padding:"10px 12px",borderBottom:`1px solid ${BRAND}`,zIndex:1}}>{h}</SortTh>
                 ))}
               </tr>
             </thead>
@@ -2132,7 +2173,7 @@ function ComparacionTab({records,provArts,ruboArts,artPeriod,meta}){
               {rows.length===0&&(
                 <tr><td colSpan={tableHeaders.length} style={{padding:"18px 12px",textAlign:"center",color:MUTED2}}>Sin datos para el rango elegido</td></tr>
               )}
-              {rows.map(r=>{
+              {sortRowsBy(rows,cmpSort,(r,k)=>k===0?(typeof r.key==="number"?r.key:r.c0):k===1?r.a:k===2?r.b:k===3?r.d:r.p).map(r=>{
                 const cls=r.d>=0?ACCENT2:ACCENT5
                 return(
                   <tr key={r.key}>
@@ -2444,6 +2485,7 @@ function AgenteIATab({records,meta}){
 function TableroControlTab({filteredRecords,baseRecords,meta,fDesde,fHasta}){
   const[pct,setPct]=useState(80)
   const[showAll,setShowAll]=useState(false)
+  const[tcSort,onTcSort]=useTableSort()
   const[search,setSearch]=useState("")
   const aggCli=recs=>{
     const m={}
@@ -2505,7 +2547,8 @@ function TableroControlTab({filteredRecords,baseRecords,meta,fDesde,fHasta}){
 
   const qn=search.trim().toLowerCase()
   const dentro=clientes.slice(0,pos).filter(c=>!qn||c.name.toLowerCase().includes(qn))
-  const listShown=showAll?dentro:dentro.slice(0,15)
+  const dentroOrd=sortRowsBy(dentro,tcSort,(c,k)=>k==="#"||k==="Acumulado"?c.pos:k==="Cliente"?c.name:c.ventas)
+  const listShown=showAll?dentroOrd:dentroOrd.slice(0,15)
 
   const kpiBox={background:CARD,border:`1px solid ${BORDER2}`,borderRadius:12,padding:"14px 16px"}
   const lbl={fontSize:11,color:MUTED,textTransform:"uppercase",letterSpacing:0.8,marginBottom:6}
@@ -2606,7 +2649,7 @@ function TableroControlTab({filteredRecords,baseRecords,meta,fDesde,fHasta}){
           </div>
           <table style={{width:"100%",borderCollapse:"collapse",fontSize:12}}>
             <thead><tr>{["#","Cliente","$ Ventas","Part. %","Acumulado"].map(h=>(
-              <th key={h} style={{padding:"6px 8px",textAlign:h==="Cliente"?"left":"right",color:MUTED2,fontSize:9,textTransform:"uppercase",letterSpacing:1,borderBottom:`1px solid ${BORDER}`,whiteSpace:"nowrap"}}>{h}</th>
+              <SortTh key={h} sk={h} sort={tcSort} onSort={onTcSort} isText={h==="Cliente"||h==="#"||h==="Acumulado"} style={{padding:"6px 8px",textAlign:h==="Cliente"?"left":"right",color:MUTED2,fontSize:9,textTransform:"uppercase",letterSpacing:1,borderBottom:`1px solid ${BORDER}`,whiteSpace:"nowrap"}}>{h}</SortTh>
             ))}</tr></thead>
             <tbody>{listShown.map(c=>(
               <tr key={c.name} style={{borderBottom:`1px solid ${BORDER}`}}>
